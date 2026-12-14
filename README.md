@@ -24,6 +24,33 @@ OV_NAME bestimmt den anfänglichen Namen, anschließend gilt die OV-Konfiguratio
 Öffentlichen Zugriff ausschließlich über HTTPS-Reverse-Proxy betreiben,
 COOKIE_SECURE=true setzen. Proxy-Rate-Limits für Anmeldung/API konfigurieren.
 
+### Anmeldung mit Authentik (optional)
+
+Die Anwendung unterstützt zusätzlich OpenID Connect über Authentik. In Authentik
+einen OAuth2/OpenID-Provider vom Typ **Confidential** mit **Authorization Code**
+anlegen, eine Anwendung damit verknüpfen und als Redirect-URI exakt
+`https://<App-Domain>/api/auth/oidc/callback` eintragen. Die Scopes `openid`,
+`profile` und `email` freigeben. Der Signing Key des Providers muss RS256 nutzen.
+
+In `.env` `OIDC_ISSUER` (Issuer-URL aus der Authentik-Discovery, typischerweise
+`https://<Authentik-Domain>/application/o/<Slug>/`), `OIDC_CLIENT_ID`,
+`OIDC_CLIENT_SECRET` und `OIDC_PUBLIC_URL` (öffentliche Basis-URL der App ohne
+Pfad, z. B. `https://kueche.example.de`) setzen und den Web-Container neu starten.
+Der Issuer muss vom Container erreichbar sein. Im Produktivbetrieb HTTPS und
+`COOKIE_SECURE=true` verwenden. Lokal sind HTTP-URLs nur für `localhost` oder
+`127.0.0.1` zugelassen. Für Astro-Entwicklung `OIDC_PUBLIC_URL=http://localhost:4321`
+verwenden und die gleiche Hostbezeichnung im Browser öffnen.
+
+Nach der Anmeldung erstellt die App für eine neue Authentik-Identität automatisch
+einen lokalen Benutzer mit der Rolle **Benutzer**. Ein vorhandener gleichnamiger
+lokaler Benutzer wird aus Sicherheitsgründen nicht automatisch verknüpft; die App
+vergibt dann einen eigenen Namen. Ein Administrator kann die Rolle anschließend in
+der Benutzerverwaltung ändern oder das Konto deaktivieren. Die Zuordnung erfolgt
+dauerhaft über das OIDC-`sub`. Lokale Anmeldung und technische API-Schlüssel
+bleiben verfügbar. Abmelden beendet die lokale App-Sitzung, nicht die zentrale
+Authentik-Sitzung. Ein Wechsel der Issuer-URL legt neue Identitäten an; bestehende
+Rollen werden dabei nicht automatisch übernommen.
+
 **Version 2 startet mit einer neuen Datenbank.** Eine bestehende Version-1-
 Datenbank wird erkannt und nicht verändert. Wie vereinbart ist keine Migration
 bestehender Benutzerdaten oder Vorgänge enthalten. Für die neue Version ein neues

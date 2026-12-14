@@ -64,6 +64,23 @@ class LoginSession(Base):
     expires: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 
+class OidcIdentity(Base):
+    __tablename__ = "oidc_identities"
+    __table_args__ = (UniqueConstraint("issuer", "subject"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    issuer: Mapped[str] = mapped_column(String(512))
+    subject: Mapped[str] = mapped_column(String(512))
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), unique=True)
+
+
+class OidcLoginState(Base):
+    __tablename__ = "oidc_login_states"
+    state_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    nonce: Mapped[str] = mapped_column(String(100))
+    verifier: Mapped[str] = mapped_column(String(150))
+    expires: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
 class Audit(Base):
     __tablename__ = "audit"
     id: Mapped[int] = mapped_column(primary_key=True)

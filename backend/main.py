@@ -12,7 +12,7 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from io import BytesIO
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlencode
 
 import fitz
 from argon2 import PasswordHasher
@@ -27,7 +27,7 @@ from fastapi import (
     Response,
     UploadFile,
 )
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from PIL import Image, UnidentifiedImageError
 from sqlalchemy import select, func, update, delete, inspect, text
@@ -43,6 +43,8 @@ from .models import (
     FormRecord,
     FormTemplate,
     LoginSession,
+    OidcIdentity,
+    OidcLoginState,
     Operation,
     OperationItem,
     Reading,
@@ -77,6 +79,7 @@ from .schemas import (
     UserUpdate,
 )
 from . import pdf_forms
+from . import oidc
 
 ph = PasswordHasher()
 COOKIE_SECURE = os.getenv("COOKIE_SECURE", "false").lower() == "true"
@@ -372,16 +375,7 @@ def login(data: Credentials, response: Response, s=Depends(db)):
         valid = False
     if not valid or not u.active or u.role == "technical":
         raise HTTPException(401, "Benutzername oder Passwort falsch")
-    raw = secrets.token_urlsafe(48)
-    csrf = secrets.token_urlsafe(32)
-    s.add(
-        LoginSession(
-            token_hash=stamp(raw),
-            csrf=csrf,
-            user_id=u.id,
-            expires=now() + timedelta(days=7),
-        )
-    )
+    raw, csrf = new_session(s, u)
     audit(s, u, "login", "session")
     s.commit()
     response.set_cookie(
@@ -394,6 +388,99 @@ def login(data: Credentials, response: Response, s=Depends(db)):
         path="/",
     )
     return {"user": user_public(u), "csrf": csrf}
+
+
+def new_session(s, u):
+    raw = secrets.token_urlsafe(48)
+    csrf = secrets.token_urlsafe(32)
+    s.add(LoginSession(
+        token_hash=stamp(raw), csrf=csrf, user_id=u.id,
+        expires=now() + timedelta(days=7),
+    ))
+    return raw, csrf
+
+
+@app.get("/api/auth/config")
+def auth_config():
+    return {"oidc_enabled": oidc.configured()}
+
+
+@app.get("/api/auth/oidc/start")
+def oidc_start(s=Depends(db)):
+    issuer, public, client_id, _ = oidc.config()
+    meta = oidc.metadata(issuer)
+    state = secrets.token_urlsafe(32)
+    nonce = secrets.token_urlsafe(32)
+    verifier = secrets.token_urlsafe(48)
+    s.execute(delete(OidcLoginState).where(OidcLoginState.expires <= now()))
+    s.add(OidcLoginState(
+        state_hash=stamp(state), nonce=nonce, verifier=verifier,
+        expires=now() + timedelta(minutes=10),
+    ))
+    s.commit()
+    url = meta["authorization_endpoint"] + "?" + urlencode({
+        "response_type": "code", "client_id": client_id,
+        "redirect_uri": public + "/api/auth/oidc/callback",
+        "scope": "openid profile email", "state": state, "nonce": nonce,
+        "code_challenge": oidc.challenge(verifier),
+        "code_challenge_method": "S256",
+    })
+    response = RedirectResponse(url, status_code=302)
+    response.set_cookie(
+        "thw_oidc_state", state, httponly=True,
+        secure=urlparse(public).scheme == "https",
+        samesite="lax", max_age=600, path="/api/auth/oidc",
+    )
+    return response
+
+
+@app.get("/api/auth/oidc/callback")
+def oidc_callback(request: Request, code: str = "", state: str = "", s=Depends(db)):
+    cookie = request.cookies.get("thw_oidc_state", "")
+    if not state or not cookie or not secrets.compare_digest(state, cookie):
+        raise HTTPException(400, "Ungültiger Anmeldestatus")
+    login_state = s.get(OidcLoginState, stamp(state))
+    if not login_state or utc(login_state.expires) <= now():
+        raise HTTPException(400, "Anmeldung abgelaufen")
+    nonce, verifier = login_state.nonce, login_state.verifier
+    s.delete(login_state)
+    s.commit()
+    if not code:
+        raise HTTPException(400, "Authentik-Anmeldung abgebrochen")
+    issuer, public, client_id, client_secret = oidc.config()
+    meta = oidc.metadata(issuer)
+    claims = oidc.exchange(code, verifier, nonce, issuer, public, client_id, client_secret, meta)
+    subject = claims["sub"]
+    if len(subject) > 512:
+        raise HTTPException(401, "OIDC-Subject ist zu lang")
+    identity = s.scalar(select(OidcIdentity).where(
+        OidcIdentity.issuer == meta["issuer"], OidcIdentity.subject == subject
+    ))
+    if identity:
+        u = get(s, User, identity.user_id)
+    else:
+        preferred = claims.get("preferred_username")
+        candidate = preferred if isinstance(preferred, str) and 1 <= len(preferred) <= 80 else ""
+        if not candidate or s.scalar(select(User.id).where(User.username == candidate)):
+            candidate = "authentik_" + stamp(meta["issuer"] + subject)[:20]
+        u = User(username=candidate, password_hash=ph.hash(secrets.token_urlsafe(48)), role="user")
+        s.add(u)
+        s.flush()
+        s.add(OidcIdentity(issuer=meta["issuer"], subject=subject, user_id=u.id))
+        audit(s, u, "user.oidc_create", u.username)
+    if not u.active or u.role == "technical":
+        raise HTTPException(403, "Benutzer deaktiviert oder nur für API vorgesehen")
+    raw, _ = new_session(s, u)
+    audit(s, u, "login.oidc", "session")
+    s.commit()
+    response = RedirectResponse(public + "/", status_code=303)
+    response.delete_cookie("thw_oidc_state", path="/api/auth/oidc")
+    response.set_cookie(
+        "thw_session", raw, httponly=True,
+        secure=urlparse(public).scheme == "https",
+        samesite="lax", max_age=604800, path="/",
+    )
+    return response
 
 
 @app.get("/api/auth/me")

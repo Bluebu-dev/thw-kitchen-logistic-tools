@@ -1269,6 +1269,8 @@ async function renderAudit() {
 (async () => {
   try {
     await loadSettings();
+    const config = await api("/auth/config");
+    $("#oidc-login").classList.toggle("hidden", !config.oidc_enabled);
     const r = await api("/auth/me");
     user = r.user;
     csrf = r.csrf;

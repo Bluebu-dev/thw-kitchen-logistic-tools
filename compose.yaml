@@ -11,6 +11,10 @@ services:
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:?Erstpasswort in .env setzen}
       COOKIE_SECURE: ${COOKIE_SECURE:-false}
       OV_NAME: ${OV_NAME:-Ortsverband Passau}
+      OIDC_ISSUER: ${OIDC_ISSUER:-}
+      OIDC_CLIENT_ID: ${OIDC_CLIENT_ID:-}
+      OIDC_CLIENT_SECRET: ${OIDC_CLIENT_SECRET:-}
+      OIDC_PUBLIC_URL: ${OIDC_PUBLIC_URL:-}
     ports:
       - "${WEB_BIND:-127.0.0.1}:${WEB_PORT:-8080}:8000"
     read_only: true
